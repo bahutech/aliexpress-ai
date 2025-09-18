@@ -1,0 +1,1304 @@
+# This is a basic workflow to help you get started with Actions
+
+name: bootstrap-starter
+
+# Controls when the workflow will run
+on:
+  # Triggers the workflow on push or pull request events but only for the "main" branch
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+
+  # Allows you to run this workflow manually from the Actions tab
+  workflow_dispatch:
+
+# A workflow run is made up of one or more jobs that can run sequentially or in parallel
+jobs:
+  # This workflow contains a single job called "build"
+  build:
+    # The type of runner that the job will run on
+    runs-on: ubuntu-latest
+
+    # Steps represent a sequence of tasks that will be executed as part of the job
+    steps:
+      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
+      - uses: actions/checkout@v4
+
+      # Runs a single command using the runners shell
+        - name: Write bootstrap script
+    run: |
+      mkdir -p scripts
+      cat > scripts/bootstrap.sh <<'EOF'
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      echo "Creating folders..."
+      mkdir -p .github/workflows
+      mkdir -p lib/app
+      mkdir -p lib/features/auth/{data,presentation}
+      mkdir -p lib/features/catalog/{data,presentation}
+      mkdir -p lib/features/product/presentation
+      mkdir -p lib/features/cart/{domain,presentation}
+      mkdir -p lib/features/checkout/presentation
+      mkdir -p lib/features/orders/presentation
+      mkdir -p lib/features/profile/presentation
+      mkdir -p functions/src
+      mkdir -p tools/seed
+
+      echo "Writing .gitignore..."
+      cat > .gitignore <<'GIT'
+      **/doc/api/
+      .dart_tool/
+      .flutter-plugins
+      .flutter-plugins-dependencies
+      .packages
+      .pub-cache/
+      build/
+      ios/Pods/
+      android/.gradle/
+      *.iml
+      *.lock
+
+      functions/node_modules
+      functions/lib
+
+      .vscode/
+      .idea/
+      GIT
+
+      echo "Writing analysis_options.yaml..."
+      cat > analysis_options.yaml <<'ANALYSIS'
+      include: package:flutter_lints/flutter.yaml
+      ANALYSIS
+
+      echo "Writing pubspec.yaml..."
+      cat > pubspec.yaml <<'PUB'
+      name: shopx
+      description: Starter e-commerce app (Flutter + Firebase + Stripe)
+      publish_to: "none"
+
+      environment:
+        sdk: ">=3.4.0 <4.0.0"
+
+      dependencies:
+        flutter:
+          sdk: flutter
+        cupertino_icons: ^1.0.8
+
+        flutter_riverpod: ^2.5.1
+        hooks_riverpod: ^2.5.1
+        go_router: ^14.2.0
+
+        firebase_core: ^3.6.0
+        firebase_auth: ^5.3.1
+        cloud_firestore: ^5.4.4
+        cloud_functions: ^5.0.4
+        firebase_messaging: ^15.1.2
+        firebase_storage: ^12.3.4
+
+        flutter_stripe: ^10.2.0
+        google_sign_in: ^6.2.1
+        sign_in_with_apple: ^6.1.0
+
+        cached_network_image: ^3.4.1
+        intl: ^0.19.0
+
+      dev_dependencies:
+        flutter_test:
+          sdk: flutter
+        very_good_analysis: ^6.0.0
+
+      flutter:
+        uses-material-design: true
+      PUB
+
+      echo "Writing firebase.json and .firebaserc..."
+      cat > firebase.json <<'FIREBASE'
+      {
+        "functions": { "source": "functions" },
+        "firestore": {
+          "rules": "firestore.rules",
+          "indexes": "firestore.indexes.json"
+        },
+        "storage": { "rules": "storage.rules" },
+        "emulators": {
+          "functions": { "port": 5001 },
+          "firestore": { "port": 8080 },
+          "ui": { "enabled": true }
+        }
+      }
+      FIREBASE
+
+      cat > .firebaserc <<'RC'
+      {
+        "projects": { "default": "your-firebase-project-id" }
+      }
+      RC
+
+      echo "Writing Firestore rules and indexes..."
+      cat > firestore.rules <<'RULES'
+      rules_version = '2';
+      service cloud.firestore {
+        match /databases/{database}/documents {
+
+          function isSignedIn() { return request.auth != null; }
+          function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
+          function isAdmin() { return isSignedIn() && request.auth.token.admin == true; }
+
+          match /products/{productId} {
+            allow read: if true;
+            allow create, update, delete: if isAdmin();
+            match /reviews/{reviewId} {
+              allow read: if true;
+              allow create: if isSignedIn()
+                && request.resource.data.userId == request.auth.uid
+                && request.resource.data.rating is int
+                && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+                && exists(/databases/$(database)/documents/users/$(request.auth.uid)/purchases/$(productId))
+                && !exists(/databases/$(database)/documents/products/$(productId)/reviews/$(request.auth.uid));
+              allow update, delete: if isAdmin() || resource.data.userId == request.auth.uid;
+            }
+          }
+
+          match /categories/{id} {
+            allow read: if true;
+            allow write: if isAdmin();
+          }
+
+          match /users/{uid} {
+            allow read, update: if isOwner(uid);
+            allow create: if isSignedIn() && request.auth.uid == uid;
+            match /wishlist/{productId} {
+              allow read, write: if isOwner(uid);
+            }
+            match /cartItems/{itemId} {
+              allow read, write: if isOwner(uid);
+            }
+            match /deviceTokens/{token} {
+              allow read, write: if isOwner(uid);
+            }
+            match /purchases/{productId} {
+              allow read: if isOwner(uid);
+              allow write: if isAdmin();
+            }
+          }
+
+          match /orders/{orderId} {
+            allow read, update: if isSignedIn() && resource.data.userId == request.auth.uid;
+            allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+          }
+
+          match /promos/{code} {
+            allow read: if true;
+            allow write: if isAdmin();
+          }
+        }
+      }
+      RULES
+
+      cat > firestore.indexes.json <<'INDEXES'
+      {
+        "indexes": [
+          {
+            "collectionGroup": "products",
+            "queryScope": "COLLECTION",
+            "fields": [
+              { "fieldPath": "categoryIds", "arrayConfig": "CONTAINS" },
+              { "fieldPath": "price", "order": "ASCENDING" }
+            ]
+          },
+          {
+            "collectionGroup": "products",
+            "queryScope": "COLLECTION",
+            "fields": [
+              { "fieldPath": "price", "order": "ASCENDING" },
+              { "fieldPath": "ratingAvg", "order": "DESCENDING" }
+            ]
+          }
+        ],
+        "fieldOverrides": []
+      }
+      INDEXES
+
+      cat > storage.rules <<'SRULES'
+      rules_version = '2';
+      service firebase.storage {
+        match /b/{bucket}/o {
+          match /{allPaths=**} {
+            allow read: if true;
+            allow write: if request.auth != null;
+          }
+        }
+      }
+      SRULES
+
+      echo "Writing lib/main.dart and app scaffold..."
+      cat > lib/main.dart <<'DART'
+      import 'package:firebase_core/firebase_core.dart';
+      import 'package:flutter/material.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import 'package:flutter_stripe/flutter_stripe.dart';
+      import 'app/app.dart';
+      import 'firebase_options.dart';
+
+      Future<void> main() async {
+        WidgetsFlutterBinding.ensureInitialized();
+        await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+        Stripe.publishableKey = const String.fromEnvironment('STRIPE_PUBLISHABLE_KEY', defaultValue: '');
+        runApp(const ProviderScope(child: AppRoot()));
+      }
+      DART
+
+      cat > lib/app/app.dart <<'DART'
+      import 'package:flutter/material.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import 'router.dart';
+      import 'theme.dart';
+
+      class AppRoot extends ConsumerWidget {
+        const AppRoot({super.key});
+        @override
+        Widget build(BuildContext context, WidgetRef ref) {
+          final router = ref.watch(appRouterProvider);
+          final theme = ref.watch(appThemeProvider);
+          return MaterialApp.router(
+            title: 'ShopX',
+            themeMode: ThemeMode.system,
+            theme: theme.light,
+            darkTheme: theme.dark,
+            routerConfig: router,
+            debugShowCheckedModeBanner: false,
+          );
+        }
+      }
+      DART
+
+      cat > lib/app/router.dart <<'DART'
+      import 'package:flutter/material.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import 'package:go_router/go_router.dart';
+      import '../features/auth/presentation/auth_gate.dart';
+      import '../features/catalog/presentation/catalog_screen.dart';
+      import '../features/product/presentation/product_detail_screen.dart';
+      import '../features/cart/presentation/cart_screen.dart';
+      import '../features/checkout/presentation/checkout_screen.dart';
+      import '../features/orders/presentation/orders_screen.dart';
+      import '../features/profile/presentation/profile_screen.dart';
+
+      final appRouterProvider = Provider<GoRouter>((ref) {
+        return GoRouter(
+          initialLocation: '/',
+          routes: [
+            GoRoute(path: '/', builder: (_, __) => const CatalogScreen()),
+            GoRoute(path: '/product/:id', builder: (_, s) => ProductDetailScreen(productId: s.pathParameters['id']!)),
+            GoRoute(path: '/cart', builder: (_, __) => const CartScreen()),
+            GoRoute(path: '/checkout', builder: (_, __) => const AuthGate(child: CheckoutScreen())),
+            GoRoute(path: '/orders', builder: (_, __) => const AuthGate(child: OrdersScreen())),
+            GoRoute(path: '/profile', builder: (_, __) => const AuthGate(child: ProfileScreen())),
+          ],
+        );
+      });
+      DART
+
+      cat > lib/app/theme.dart <<'DART'
+      import 'package:flutter/material.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+      class AppTheme {
+        final ThemeData light = ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal);
+        final ThemeData dark  = ThemeData(useMaterial3: true, colorSchemeSeed: Colors.teal, brightness: Brightness.dark);
+      }
+      final appThemeProvider = Provider<AppTheme>((_) => AppTheme());
+      DART
+
+      echo "Writing Auth..."
+      cat > lib/features/auth/data/auth_repository.dart <<'DART'
+      import 'package:firebase_auth/firebase_auth.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import 'package:google_sign_in/google_sign_in.dart';
+      import 'package:sign_in_with_apple/sign_in_with_apple.dart';
+
+      final firebaseAuthProvider = Provider<FirebaseAuth>((_) => FirebaseAuth.instance);
+      final authStateChangesProvider = StreamProvider<User?>((ref) => ref.watch(firebaseAuthProvider).authStateChanges());
+
+      class AuthRepository {
+        AuthRepository(this._auth);
+        final FirebaseAuth _auth;
+
+        Future<void> signInWithEmail(String email, String password) => _auth.signInWithEmailAndPassword(email: email, password: password);
+        Future<void> signUpWithEmail(String email, String password) => _auth.createUserWithEmailAndPassword(email: email, password: password);
+        Future<void> sendPasswordReset(String email) => _auth.sendPasswordResetEmail(email: email);
+
+        Future<void> signInWithGoogle() async {
+          final googleUser = await GoogleSignIn().signIn();
+          final googleAuth = await googleUser?.authentication;
+          final credential = GoogleAuthProvider.credential(accessToken: googleAuth?.accessToken, idToken: googleAuth?.idToken);
+          await _auth.signInWithCredential(credential);
+        }
+
+        Future<void> signInWithApple() async {
+          final appleIdCredential = await SignInWithApple.getAppleIDCredential(scopes: [AppleIDAuthorizationScopes.email, AppleIDAuthorizationScopes.fullName]);
+          final credential = OAuthProvider('apple.com').credential(
+            idToken: appleIdCredential.identityToken,
+            accessToken: appleIdCredential.authorizationCode,
+          );
+          await _auth.signInWithCredential(credential);
+        }
+
+        Future<void> signOut() => _auth.signOut();
+      }
+      final authRepositoryProvider = Provider<AuthRepository>((ref) => AuthRepository(ref.watch(firebaseAuthProvider)));
+      DART
+
+      cat > lib/features/auth/presentation/auth_gate.dart <<'DART'
+      import 'package:flutter/material.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import '../data/auth_repository.dart';
+
+      class AuthGate extends ConsumerWidget {
+        final Widget child;
+        const AuthGate({super.key, required this.child});
+        @override
+        Widget build(BuildContext context, WidgetRef ref) {
+          final userAsync = ref.watch(authStateChangesProvider);
+          return userAsync.when(
+            data: (user) => user != null ? child : const _SignInScreen(),
+            loading: () => const Scaffold(body: Center(child: CircularProgressIndicator())),
+            error: (e, _) => Scaffold(body: Center(child: Text('Auth error: $e'))),
+          );
+        }
+      }
+
+      class _SignInScreen extends ConsumerStatefulWidget {
+        const _SignInScreen();
+        @override
+        ConsumerState<_SignInScreen> createState() => _SignInScreenState();
+      }
+
+      class _SignInScreenState extends ConsumerState<_SignInScreen> {
+        final emailCtl = TextEditingController();
+        final passCtl = TextEditingController();
+        bool loading = false;
+
+        @override
+        Widget build(BuildContext context) {
+          final auth = ref.watch(authRepositoryProvider);
+          return Scaffold(
+            appBar: AppBar(title: const Text('Sign in')),
+            body: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  TextField(controller: emailCtl, decoration: const InputDecoration(labelText: 'Email')),
+                  TextField(controller: passCtl, decoration: const InputDecoration(labelText: 'Password'), obscureText: true),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton(
+                          onPressed: loading ? null : () async {
+                            setState(() => loading = true);
+                            try {
+                              await auth.signInWithEmail(emailCtl.text.trim(), passCtl.text.trim());
+                            } catch (_) {
+                              try { await auth.signUpWithEmail(emailCtl.text.trim(), passCtl.text.trim()); } catch (e) {
+                                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Auth failed: $e')));
+                              }
+                            } finally {
+                              if (mounted) setState(() => loading = false);
+                            }
+                          },
+                          child: loading ? const CircularProgressIndicator() : const Text('Continue'),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  ElevatedButton.icon(onPressed: () => auth.signInWithGoogle(), icon: const Icon(Icons.g_mobiledata), label: const Text('Sign in with Google')),
+                  const SizedBox(height: 8),
+                  ElevatedButton.icon(onPressed: () => auth.signInWithApple(), icon: const Icon(Icons.apple), label: const Text('Sign in with Apple')),
+                ],
+              ),
+            ),
+          );
+        }
+      }
+      DART
+
+      echo "Writing Catalog & Product..."
+      cat > lib/features/catalog/data/product_model.dart <<'DART'
+      class Product {
+        final String id;
+        final String title;
+        final String description;
+        final List<String> images;
+        final double price;
+        final String currency;
+        final double ratingAvg;
+        final int ratingCount;
+        final List<String> categoryIds;
+        final bool inStock;
+
+        Product({
+          required this.id,
+          required this.title,
+          required this.description,
+          required this.images,
+          required this.price,
+          required this.currency,
+          required this.ratingAvg,
+          required this.ratingCount,
+          required this.categoryIds,
+          required this.inStock,
+        });
+
+        factory Product.fromMap(String id, Map<String, dynamic> data) => Product(
+              id: id,
+              title: data['title'] ?? '',
+              description: data['description'] ?? '',
+              images: List<String>.from(data['images'] ?? []),
+              price: (data['price'] ?? 0).toDouble(),
+              currency: data['currency'] ?? 'USD',
+              ratingAvg: (data['ratingAvg'] ?? 0).toDouble(),
+              ratingCount: (data['ratingCount'] ?? 0),
+              categoryIds: List<String>.from(data['categoryIds'] ?? []),
+              inStock: (data['stock'] ?? 0) > 0,
+            );
+      }
+      DART
+
+      cat > lib/features/catalog/data/product_repository.dart <<'DART'
+      import 'package:cloud_firestore/cloud_firestore.dart';
+      import 'product_model.dart';
+
+      class ProductRepository {
+        final _col = FirebaseFirestore.instance.collection('products');
+
+        Stream<List<Product>> watchProducts({
+          String? categoryId,
+          String? query,
+          String sort = 'popular',
+          double? minPrice,
+          double? maxPrice,
+        }) {
+          Query<Map<String, dynamic>> q = _col;
+          if (categoryId != null) q = q.where('categoryIds', arrayContains: categoryId);
+          if (minPrice != null) q = q.where('price', isGreaterThanOrEqualTo: minPrice);
+          if (maxPrice != null) q = q.where('price', isLessThanOrEqualTo: maxPrice);
+          if (sort == 'price_asc') q = q.orderBy('price');
+          if (sort == 'price_desc') q = q.orderBy('price', descending: true);
+          if (sort == 'rating') q = q.orderBy('ratingAvg', descending: true);
+          if (query != null && query.trim().isNotEmpty) {
+            q = q.where('searchableKeywords', arrayContains: query.toLowerCase());
+          }
+          return q.limit(40).snapshots().map((s) => s.docs.map((d) => Product.fromMap(d.id, d.data())).toList());
+        }
+
+        Future<Product?> getProduct(String id) async {
+          final doc = await _col.doc(id).get();
+          return doc.exists ? Product.fromMap(doc.id, doc.data()!) : null;
+        }
+      }
+      DART
+
+      cat > lib/features/catalog/presentation/catalog_screen.dart <<'DART'
+      import 'package:cached_network_image/cached_network_image.dart';
+      import 'package:flutter/material.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import 'package:go_router/go_router.dart';
+      import '../data/product_model.dart';
+      import '../data/product_repository.dart';
+
+      final productRepoProvider = Provider((_) => ProductRepository());
+      final productListProvider = StreamProvider.autoDispose<List<Product>>((ref) {
+        final repo = ref.watch(productRepoProvider);
+        return repo.watchProducts(sort: 'popular');
+      });
+
+      class CatalogScreen extends ConsumerWidget {
+        const CatalogScreen({super.key});
+        @override
+        Widget build(BuildContext context, WidgetRef ref) {
+          final productsAsync = ref.watch(productListProvider);
+          return Scaffold(
+            appBar: AppBar(
+              title: const Text('ShopX'),
+              actions: [
+                IconButton(icon: const Icon(Icons.shopping_cart_outlined), onPressed: () => context.push('/cart')),
+                IconButton(icon: const Icon(Icons.person_outline), onPressed: () => context.push('/profile')),
+              ],
+            ),
+            body: productsAsync.when(
+              data: (items) => GridView.builder(
+                padding: const EdgeInsets.all(12),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: .72),
+                itemCount: items.length,
+                itemBuilder: (_, i) {
+                  final p = items[i];
+                  return InkWell(
+                    onTap: () => context.push('/product/${p.id}'),
+                    child: Card(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: CachedNetworkImage(imageUrl: p.images.isNotEmpty ? p.images.first : '', fit: BoxFit.cover,
+                            placeholder: (_, __) => const Center(child: CircularProgressIndicator()))),
+                          Padding(padding: const EdgeInsets.all(8), child: Text(p.title, maxLines: 2, overflow: TextOverflow.ellipsis)),
+                          Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Text('${p.currency} ${p.price.toStringAsFixed(2)}',
+                            style: const TextStyle(fontWeight: FontWeight.bold))),
+                          Padding(padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            child: Row(children: [const Icon(Icons.star, size: 16, color: Colors.amber), Text('${p.ratingAvg.toStringAsFixed(1)} (${p.ratingCount})')]))
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) => Center(child: Text('Error: $e')),
+            ),
+          );
+        }
+      }
+      DART
+
+      cat > lib/features/product/presentation/product_detail_screen.dart <<'DART'
+      import 'package:cached_network_image/cached_network_image.dart';
+      import 'package:flutter/material.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import '../../catalog/data/product_model.dart';
+      import '../../catalog/data/product_repository.dart';
+      import '../../cart/presentation/cart_controller.dart';
+      import '../../cart/domain/cart_item.dart';
+
+      final productProvider = FutureProvider.family<Product?, String>((ref, id) {
+        return ref.watch(productRepoProvider).getProduct(id);
+      });
+
+      class ProductDetailScreen extends ConsumerWidget {
+        final String productId;
+        const ProductDetailScreen({super.key, required this.productId});
+        @override
+        Widget build(BuildContext context, WidgetRef ref) {
+          final pAsync = ref.watch(productProvider(productId));
+          return Scaffold(
+            appBar: AppBar(title: const Text('Product')),
+            body: pAsync.when(
+              data: (p) => p == null
+                  ? const Center(child: Text('Not found'))
+                  : Column(
+                      children: [
+                        Expanded(
+                          child: ListView(
+                            children: [
+                              SizedBox(
+                                height: 300,
+                                child: PageView(
+                                  children: (p.images.isEmpty ? [''] : p.images).map((u) => CachedNetworkImage(imageUrl: u, fit: BoxFit.cover)).toList(),
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                  Text(p.title, style: Theme.of(context).textTheme.titleLarge),
+                                  const SizedBox(height: 8),
+                                  Text('${p.currency} ${p.price.toStringAsFixed(2)}', style: Theme.of(context).textTheme.titleMedium),
+                                  const SizedBox(height: 12),
+                                  Row(children: [const Icon(Icons.star, color: Colors.amber), Text('${p.ratingAvg.toStringAsFixed(1)} (${p.ratingCount})')]),
+                                  const SizedBox(height: 12),
+                                  Text(p.description),
+                                ]),
+                              ),
+                            ],
+                          ),
+                        ),
+                        SafeArea(
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: ElevatedButton(
+                                    onPressed: () {
+                                      ref.read(cartProvider.notifier).add(CartItem(
+                                        productId: p.id,
+                                        title: p.title,
+                                        image: p.images.isNotEmpty ? p.images.first : '',
+                                        qty: 1,
+                                        price: p.price,
+                                      ));
+                                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Added to cart')));
+                                    },
+                                    child: const Text('Add to cart'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      ],
+                    ),
+              loading: () => const Center(child: CircularProgressIndicator()),
+              error: (e, _) => Center(child: Text('Error: $e')),
+            ),
+          );
+        }
+      }
+      DART
+
+      echo "Writing Cart + Checkout..."
+      cat > lib/features/cart/domain/cart_item.dart <<'DART'
+      class CartItem {
+        final String productId;
+        final String title;
+        final String image;
+        final int qty;
+        final double price;
+        CartItem({required this.productId, required this.title, required this.image, required this.qty, required this.price});
+        CartItem copyWith({int? qty}) => CartItem(productId: productId, title: title, image: image, qty: qty ?? this.qty, price: price);
+        double get lineTotal => price * qty;
+      }
+      DART
+
+      cat > lib/features/cart/presentation/cart_controller.dart <<'DART'
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import '../domain/cart_item.dart';
+
+      class CartState {
+        final List<CartItem> items;
+        const CartState(this.items);
+        double get subtotal => items.fold(0, (s, it) => s + it.lineTotal);
+      }
+
+      class CartController extends Notifier<CartState> {
+        @override
+        CartState build() => const CartState([]);
+        void add(CartItem item) {
+          final idx = state.items.indexWhere((i) => i.productId == item.productId);
+          final list = [...state.items];
+          if (idx >= 0) list[idx] = list[idx].copyWith(qty: list[idx].qty + item.qty);
+          else list.add(item);
+          state = CartState(list);
+        }
+        void remove(String productId) => state = CartState(state.items.where((i) => i.productId != productId).toList());
+        void changeQty(String productId, int qty) {
+          final list = state.items.map((i) => i.productId == productId ? i.copyWith(qty: qty) : i).toList();
+          state = CartState(list);
+        }
+        void clear() => state = const CartState([]);
+      }
+
+      final cartProvider = NotifierProvider<CartController, CartState>(CartController.new);
+      DART
+
+      cat > lib/features/cart/presentation/cart_screen.dart <<'DART'
+      import 'package:flutter/material.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import 'package:go_router/go_router.dart';
+      import 'cart_controller.dart';
+
+      class CartScreen extends ConsumerWidget {
+        const CartScreen({super.key});
+        @override
+        Widget build(BuildContext context, WidgetRef ref) {
+          final cart = ref.watch(cartProvider);
+          return Scaffold(
+            appBar: AppBar(title: const Text('Cart')),
+            body: cart.items.isEmpty
+                ? const Center(child: Text('Your cart is empty'))
+                : Column(
+                    children: [
+                      Expanded(
+                        child: ListView.separated(
+                          itemCount: cart.items.length,
+                          separatorBuilder: (_, __) => const Divider(height: 1),
+                          itemBuilder: (_, i) {
+                            final it = cart.items[i];
+                            return ListTile(
+                              leading: Image.network(it.image, width: 56, height: 56, fit: BoxFit.cover),
+                              title: Text(it.title),
+                              subtitle: Text('Qty: ${it.qty}  •  ${it.price.toStringAsFixed(2)}'),
+                              trailing: Text(it.lineTotal.toStringAsFixed(2)),
+                            );
+                          },
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.all(16),
+                        child: Row(
+                          children: [
+                            Expanded(child: Text('Subtotal: ${cart.subtotal.toStringAsFixed(2)}', style: const TextStyle(fontWeight: FontWeight.bold))),
+                            ElevatedButton(onPressed: () => context.push('/checkout'), child: const Text('Checkout'))
+                          ],
+                        ),
+                      )
+                    ],
+                  ),
+          );
+        }
+      }
+      DART
+
+      cat > lib/features/checkout/presentation/checkout_screen.dart <<'DART'
+      import 'package:cloud_functions/cloud_functions.dart';
+      import 'package:flutter/material.dart';
+      import 'package:flutter_riverpod/flutter_riverpod.dart';
+      import 'package:flutter_stripe/flutter_stripe.dart';
+      import '../../cart/presentation/cart_controller.dart';
+
+      class CheckoutScreen extends ConsumerStatefulWidget {
+        const CheckoutScreen({super.key});
+        @override
+        ConsumerState<CheckoutScreen> createState() => _CheckoutScreenState();
+      }
+
+      class _CheckoutScreenState extends ConsumerState<CheckoutScreen> {
+        bool loading = false;
+        final addressCtl = TextEditingController();
+
+        @override
+        Widget build(BuildContext context) {
+          final cart = ref.watch(cartProvider);
+          return Scaffold(
+            appBar: AppBar(title: const Text('Checkout')),
+            body: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  TextField(controller: addressCtl, decoration: const InputDecoration(labelText: 'Shipping Address')),
+                  const SizedBox(height: 12),
+                  ElevatedButton(
+                    onPressed: loading ? null : () async {
+                      setState(() => loading = true);
+                      try {
+                        final items = cart.items.map((it) => {
+                              'productId': it.productId,
+                              'qty': it.qty,
+                            }).toList();
+                        final callable = FirebaseFunctions.instance.httpsCallable('createPaymentIntent');
+                        final resp = await callable.call({
+                          'items': items,
+                          'shippingAddress': addressCtl.text.trim(),
+                          'promoCode': null,
+                        });
+                        final data = Map<String, dynamic>.from(resp.data);
+                        final clientSecret = data['clientSecret'] as String;
+                        await Stripe.instance.initPaymentSheet(
+                          paymentSheetParameters: SetupPaymentSheetParameters(
+                            paymentIntentClientSecret: clientSecret,
+                            merchantDisplayName: 'ShopX',
+                          ),
+                        );
+                        await Stripe.instance.presentPaymentSheet();
+                        if (!mounted) return;
+                        ref.read(cartProvider.notifier).clear();
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Payment successful')));
+                        if (mounted) Navigator.of(context).pop();
+                      } catch (e) {
+                        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Payment failed: $e')));
+                      } finally {
+                        setState(() => loading = false);
+                      }
+                    },
+                    child: loading ? const CircularProgressIndicator() : const Text('Pay Now'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+      }
+      DART
+
+      echo "Writing Orders and Profile..."
+      cat > lib/features/orders/presentation/orders_screen.dart <<'DART'
+      import 'package:cloud_firestore/cloud_firestore.dart';
+      import 'package:firebase_auth/firebase_auth.dart';
+      import 'package:flutter/material.dart';
+
+      class OrdersScreen extends StatelessWidget {
+        const OrdersScreen({super.key});
+        @override
+        Widget build(BuildContext context) {
+          final uid = FirebaseAuth.instance.currentUser!.uid;
+          final q = FirebaseFirestore.instance.collection('orders').where('userId', isEqualTo: uid).orderBy('createdAt', descending: true);
+          return Scaffold(
+            appBar: AppBar(title: const Text('Your Orders')),
+            body: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: q.snapshots(),
+              builder: (_, snap) {
+                if (!snap.hasData) return const Center(child: CircularProgressIndicator());
+                final docs = snap.data!.docs;
+                if (docs.isEmpty) return const Center(child: Text('No orders yet'));
+                return ListView.separated(
+                  itemCount: docs.length,
+                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  itemBuilder: (_, i) {
+                    final o = docs[i].data();
+                    final id = docs[i].id;
+                    final status = o['status'] ?? 'pending';
+                    final total = (o['totals']?['subtotal'] ?? 0).toString();
+                    return ListTile(
+                      title: Text('Order $id'),
+                      subtitle: Text('Status: $status'),
+                      trailing: Text('\$ $total'),
+                    );
+                  },
+                );
+              },
+            ),
+          );
+        }
+      }
+      DART
+
+      cat > lib/features/profile/presentation/profile_screen.dart <<'DART'
+      import 'package:firebase_auth/firebase_auth.dart';
+      import 'package:flutter/material.dart';
+
+      class ProfileScreen extends StatelessWidget {
+        const ProfileScreen({super.key});
+        @override
+        Widget build(BuildContext context) {
+          final user = FirebaseAuth.instance.currentUser;
+          return Scaffold(
+            appBar: AppBar(title: const Text('Profile')),
+            body: user == null
+                ? const Center(child: Text('Not signed in'))
+                : Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Email: ${user.email ?? 'N/A'}'),
+                        const SizedBox(height: 8),
+                        Text('UID: ${user.uid}'),
+                        const SizedBox(height: 16),
+                        ElevatedButton(
+                          onPressed: () async {
+                            await FirebaseAuth.instance.signOut();
+                            if (context.mounted) Navigator.of(context).pop();
+                          },
+                          child: const Text('Sign out'),
+                        )
+                      ],
+                    ),
+                  ),
+          );
+        }
+      }
+      DART
+
+      echo "Writing Cloud Functions..."
+      cat > functions/package.json <<'PKG'
+      {
+        "name": "shopx-functions",
+        "private": true,
+        "main": "lib/index.js",
+        "engines": { "node": "18" },
+        "scripts": {
+          "build": "tsc",
+          "serve": "npm run build && firebase emulators:start --only functions",
+          "deploy": "npm run build && firebase deploy --only functions"
+        },
+        "dependencies": {
+          "firebase-admin": "^12.5.0",
+          "firebase-functions": "^4.6.0",
+          "stripe": "^16.6.0"
+        },
+        "devDependencies": {
+          "typescript": "^5.5.4",
+          "@types/node": "^20.14.10"
+        }
+      }
+      PKG
+
+      cat > functions/tsconfig.json <<'TS'
+      {
+        "compilerOptions": {
+          "target": "ES2020",
+          "module": "commonjs",
+          "lib": ["ES2020"],
+          "outDir": "lib",
+          "rootDir": "src",
+          "strict": true,
+          "esModuleInterop": true
+        },
+        "compileOnSave": true
+      }
+      TS
+
+      cat > functions/src/index.ts <<'TS'
+      import * as functions from "firebase-functions";
+      import * as admin from "firebase-admin";
+      import Stripe from "stripe";
+
+      admin.initializeApp();
+      const db = admin.firestore();
+
+      const stripe = new Stripe(functions.config().stripe?.secret as string, {
+        apiVersion: "2024-06-20",
+      });
+
+      export const createPaymentIntent = functions.https.onCall(async (data, context) => {
+        if (!context.auth) throw new functions.https.HttpsError("unauthenticated", "Sign in required");
+        const uid = context.auth.uid;
+        const { items, shippingAddress, promoCode } = data || {};
+
+        if (!Array.isArray(items) || items.length === 0) {
+          throw new functions.https.HttpsError("invalid-argument", "Items required");
+        }
+
+        // Recalculate totals from authoritative prices
+        let subtotal = 0;
+        for (const it of items) {
+          const prodSnap = await db.collection("products").doc(it.productId).get();
+          if (!prodSnap.exists) throw new functions.https.HttpsError("failed-precondition", "Product missing");
+          const prod = prodSnap.data()!;
+          const price = prod.price as number;
+          subtotal += price * (it.qty as number);
+        }
+
+        // TODO: validate promoCode and compute discount
+        const discount = 0;
+        const shippingCents = 999;
+        const taxCents = Math.round(subtotal * 0.07 * 100);
+        const amount = Math.round(subtotal * 100) + taxCents + shippingCents - discount;
+
+        const currency = "usd";
+
+        const paymentIntent = await stripe.paymentIntents.create({
+          amount,
+          currency,
+          metadata: { uid },
+          automatic_payment_methods: { enabled: true },
+        });
+
+        const orderRef = db.collection("orders").doc();
+        await orderRef.set({
+          userId: uid,
+          items,
+          totals: { subtotal, tax: taxCents / 100, shipping: shippingCents / 100, discount: discount / 100 },
+          payment: { status: "requires_payment", intentId: paymentIntent.id },
+          status: "pending",
+          shipping: { address: shippingAddress },
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+
+        return { clientSecret: paymentIntent.client_secret, orderId: orderRef.id };
+      });
+
+      export const stripeWebhook = functions.https.onRequest(async (req, res) => {
+        const whSecret = functions.config().stripe?.webhook as string;
+        const sig = req.headers["stripe-signature"] as string;
+        let event: Stripe.Event;
+
+        try {
+          event = stripe.webhooks.constructEvent(req.rawBody, sig, whSecret);
+        } catch (err: any) {
+          console.error("Webhook signature verification failed", err.message);
+          return res.status(400).send(`Webhook Error: ${err.message}`);
+        }
+
+        if (event.type === "payment_intent.succeeded") {
+          const pi = event.data.object as Stripe.PaymentIntent;
+          const orderSnap = await db.collection("orders").where("payment.intentId", "==", pi.id).limit(1).get();
+          if (!orderSnap.empty) {
+            const orderRef = orderSnap.docs[0].ref;
+            await orderRef.update({ "payment.status": "paid", status: "processing", updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+            const order = orderSnap.docs[0].data() as any;
+
+            // mark purchases for review eligibility
+            const batch = db.batch();
+            for (const it of order.items) {
+              const pRef = db.collection("users").doc(order.userId).collection("purchases").doc(it.productId);
+              batch.set(pRef, { lastOrderId: orderRef.id, createdAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+            }
+            await batch.commit();
+            // TODO: decrement inventory, send FCM, trigger shipping label creation
+          }
+        }
+        res.json({ received: true });
+      });
+
+      export const onReviewWrite = functions.firestore
+        .document("products/{productId}/reviews/{reviewId}")
+        .onWrite(async (_change, ctx) => {
+          const productRef = db.collection("products").doc(ctx.params.productId);
+          const reviewsSnap = await productRef.collection("reviews").get();
+          let total = 0;
+          reviewsSnap.forEach((d) => (total += (d.data().rating || 0)));
+          const count = reviewsSnap.size;
+          await productRef.update({ ratingAvg: count ? total / count : 0, ratingCount: count, reviewCount: count });
+        });
+      TS
+
+      echo "Writing GitHub Actions (CI, deploy, packaging)..."
+      cat > .github/workflows/flutter-ci.yml <<'YAML'
+      name: flutter-ci
+      on:
+        push:
+          branches: [ main, starter, develop ]
+          paths-ignore:
+            - 'functions/**'
+            - '**/*.md'
+        pull_request:
+      jobs:
+        build:
+          runs-on: ubuntu-latest
+          steps:
+            - uses: actions/checkout@v4
+            - uses: subosito/flutter-action@v2
+              with:
+                flutter-version: 'stable'
+            - run: flutter --version
+            - run: flutter pub get
+            - run: flutter analyze
+            - run: flutter test
+      YAML
+
+      cat > .github/workflows/functions-deploy.yml <<'YAML'
+      name: functions-deploy
+      on:
+        workflow_dispatch:
+        push:
+          branches: [ main ]
+          paths:
+            - 'functions/**'
+            - '.github/workflows/functions-deploy.yml'
+      jobs:
+        deploy:
+          runs-on: ubuntu-latest
+          steps:
+            - uses: actions/checkout@v4
+            - name: Use Node.js 18
+              uses: actions/setup-node@v4
+              with:
+                node-version: 18
+            - name: Install Firebase CLI
+              run: npm i -g firebase-tools
+            - name: Set Functions config (Stripe)
+              uses: w9jds/firebase-action@v13.29.0
+              with:
+                args: functions:config:set stripe.secret=${{ secrets.STRIPE_SECRET }} stripe.webhook=${{ secrets.STRIPE_WEBHOOK_SECRET }}
+                project_id: ${{ secrets.FIREBASE_PROJECT_ID }}
+                credentials: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+            - name: Deploy Functions
+              uses: w9jds/firebase-action@v13.29.0
+              with:
+                args: deploy --only functions
+                project_id: ${{ secrets.FIREBASE_PROJECT_ID }}
+                credentials: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+      YAML
+
+      cat > .github/workflows/package-artifact.yml <<'YAML'
+      name: package-zip
+      on:
+        workflow_dispatch:
+        push:
+          branches: [ main, starter ]
+      jobs:
+        zip:
+          runs-on: ubuntu-latest
+          steps:
+            - uses: actions/checkout@v4
+            - name: Prepare archive
+              run: |
+                mkdir -p dist
+                zip -r dist/aliexpress-ai-starter_${{ github.sha }}.zip . \
+                  -x ".git/*" \
+                  -x "build/*" \
+                  -x "**/.dart_tool/*" \
+                  -x "android/.gradle/*" \
+                  -x "ios/Pods/*" \
+                  -x "functions/node_modules/*" \
+                  -x "functions/lib/*" \
+                  -x ".DS_Store" \
+                  -x "tools/seed/serviceAccount.json"
+            - name: Upload artifact
+              uses: actions/upload-artifact@v4
+              with:
+                name: aliexpress-ai-starter
+                path: dist/*.zip
+                if-no-files-found: error
+                retention-days: 14
+      YAML
+
+      echo "Writing seed tool..."
+      cat > tools/seed/package.json <<'PKG'
+      {
+        "name": "shopx-seed",
+        "private": true,
+        "type": "module",
+        "dependencies": { "firebase-admin": "^12.5.0" }
+      }
+      PKG
+
+      cat > tools/seed/index.mjs <<'MJS'
+      import admin from 'firebase-admin';
+      import fs from 'fs';
+
+      const credsPath = process.env.GOOGLE_APPLICATION_CREDENTIALS || new URL('./serviceAccount.json', import.meta.url).pathname;
+      if (!fs.existsSync(credsPath)) {
+        console.error('Service account JSON not found. Set GOOGLE_APPLICATION_CREDENTIALS or place serviceAccount.json in tools/seed');
+        process.exit(1);
+      }
+
+      admin.initializeApp({
+        credential: admin.credential.cert(JSON.parse(fs.readFileSync(credsPath, 'utf8')))
+      });
+      const db = admin.firestore();
+
+      const products = [
+        {
+          id: 'earbuds-1',
+          title: 'Wireless Earbuds',
+          description: 'Noise cancelling, 24h battery',
+          images: ['https://picsum.photos/seed/earbuds/600/600'],
+          price: 39.99,
+          currency: 'USD',
+          brand: 'Acme',
+          categoryIds: ['audio'],
+          stock: 100,
+          ratingAvg: 4.4,
+          ratingCount: 31,
+          searchableKeywords: ['earbuds','wireless','acme']
+        },
+        {
+          id: 'smartwatch-1',
+          title: 'Smart Watch',
+          description: 'Fitness tracking and notifications',
+          images: ['https://picsum.photos/seed/watch/600/600'],
+          price: 79.99,
+          currency: 'USD',
+          brand: 'Acme',
+          categoryIds: ['wearables'],
+          stock: 55,
+          ratingAvg: 4.2,
+          ratingCount: 12,
+          searchableKeywords: ['watch','smart','fitness']
+        }
+      ];
+
+      for (const p of products) {
+        await db.collection('products').doc(p.id).set(p);
+        console.log('Seeded:', p.id);
+      }
+
+      console.log('Done.');
+      process.exit(0);
+      MJS
+
+      echo "Writing README.md..."
+      cat > README.md <<'MD'
+      # ShopX — Flutter + Firebase + Stripe starter
+
+      An AliExpress-style e-commerce starter: product catalog, cart, checkout (Stripe), orders, auth (Email/Google/Apple), and Firebase backend (Firestore, Auth, Functions).
+
+      ## Prerequisites
+      - Flutter 3.22+ (Dart 3.4+)
+      - Firebase CLI (firebase login)
+      - Node.js 18.x
+      - Stripe account (test keys)
+
+      ## Setup
+      1) Install deps
+      - flutter pub get
+      - cd functions && npm install && cd tools/seed && npm install && cd ../..
+
+      2) Configure Firebase
+      - flutterfire configure
+        - generates lib/firebase_options.dart
+
+      3) Stripe configuration (Functions)
+      - firebase functions:config:set stripe.secret="sk_test_xxx" stripe.webhook="whsec_xxx"
+      - cd functions && npm run deploy  # or use GitHub Actions
+
+      4) Security rules and indexes
+      - firebase deploy --only firestore:rules,firestore:indexes,storage
+
+      5) Run the app
+      - flutter run --dart-define=STRIPE_PUBLISHABLE_KEY=pk_test_xxx
+
+      6) Seed sample data (optional)
+      - cd tools/seed
+      - Place serviceAccount.json (Firebase service account) or export GOOGLE_APPLICATION_CREDENTIALS=/path/to/sa.json
+      - node index.mjs
+
+      ## Features
+      - Flutter app:
+        - Riverpod, GoRouter
+        - Catalog grid, Product Detail, Cart, Checkout, Orders, Profile, Auth
+        - Stripe PaymentSheet (callable)
+      - Firebase backend:
+        - Firestore data model (products, users, orders)
+        - Functions: createPaymentIntent, stripeWebhook, review aggregates
+        - Security rules for users/products/orders/reviews
+
+      ## GitHub Actions
+      Set repo secrets (for functions-deploy):
+      - FIREBASE_PROJECT_ID
+      - FIREBASE_SERVICE_ACCOUNT  # JSON contents
+      - STRIPE_SECRET
+      - STRIPE_WEBHOOK_SECRET
+
+      Workflows:
+      - flutter-ci.yml: analyze + tests
+      - functions-deploy.yml: set Stripe config and deploy Functions
+      - package-artifact.yml: create ZIP of the repo as an artifact
+
+      ## Notes
+      - Add iOS/Android platform configs (Google/Apple Sign-in) per Firebase docs.
+      - Create a Stripe webhook endpoint pointing to your deployed function URL:
+        - https://YOUR_REGION-YOUR_PROJECT.cloudfunctions.net/stripeWebhook
+      - Payment flow: client calls createPaymentIntent → Payment Sheet → webhook marks order paid.
+
+      ## Next
+      - Admin panel (web) for products/orders
+      - Algolia/OpenSearch for search
+      - FCM notifications
+      - Shipping integration (EasyPost/Shippo)
+      - Localizations (Intl)
+      - Tests coverage
+      MD
+
+      echo "Done. Project scaffold created."
+      echo "Next: flutter pub get && cd functions && npm install"
+      EOF
+
+      chmod +x scripts/bootstrap.sh
+
+  - name: Run bootstrap script
+    run: bash scripts/bootstrap.sh
+
+  - name: Package ZIP artifact (immediate download)
+    run: |
+      mkdir -p dist
+      zip -r dist/aliexpress-ai-starter_${{ github.run_number }}.zip . \
+        -x ".git/*" \
+        -x "build/*" \
+        -x "**/.dart_tool/*" \
+        -x "android/.gradle/*" \
+        -x "ios/Pods/*" \
+        -x "functions/node_modules/*" \
+        -x "functions/lib/*" \
+        -x ".DS_Store" \
+        -x "tools/seed/serviceAccount.json"
+
+  - name: Upload ZIP artifact
+    uses: actions/upload-artifact@v4
+    with:
+      name: aliexpress-ai-starter
+      path: dist/*.zip
+
+  - name: Create Pull Request
+    uses: peter-evans/create-pull-request@v6
+    with:
+      branch: starter
+      title: "chore: add Flutter + Firebase + Functions starter"
+      commit-message: "chore: bootstrap starter scaffold"
+      body: "This PR adds the ShopX starter (Flutter + Firebase + Stripe), CI, Functions, seed tool, and packaging workflow."
+      labels: starter, automation
+      base: main
