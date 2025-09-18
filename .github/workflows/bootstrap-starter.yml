@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
 
       # Runs a single command using the runners shell
-        - name: Write bootstrap script
+      # - name: Write bootstrap script
     run: |
       mkdir -p scripts
       cat > scripts/bootstrap.sh <<'EOF'
